@@ -1,6 +1,6 @@
 # MongoDB Custom Exporter
 
-A **custom Prometheus exporter** for monitoring MongoDB connection statistics in Grafana. This is **not a replacement** for the [official MongoDB Exporter](https://github.com/percona/mongodb_exporter) - it is designed to be used **in addition** to that for specialized connection monitoring needs.
+A **custom Prometheus exporter** for monitoring MongoDB connection statistics in Grafana. This is **not a replacement** for the [MongoDB Exporter](https://github.com/percona/mongodb_exporter) - it is designed to be used **in addition** to that for specialized connection monitoring needs.
 
 This exporter provides connection counts aggregated by:
 - **Application name** (`appName` parameter from connection string or driver API)
