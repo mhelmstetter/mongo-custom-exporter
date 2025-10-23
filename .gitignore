@@ -1,0 +1,17 @@
+# Build artifacts
+*.log
+.DS_Store
+
+# Sensitive files with credentials - NEVER COMMIT THESE
+exporter/.env
+exporter/mongodb-uri.txt
+exporter/exporter.log
+exporter/exporter.err.log
+.env
+*.env
+
+# Compiled binaries
+exporter/mongodb-connections-exporter
+
+# Other
+.claude
