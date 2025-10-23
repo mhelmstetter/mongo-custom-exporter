@@ -1,4 +1,4 @@
-module github.com/mongodb/mongodb-connections-exporter
+module github.com/mongodb/mongo-custom-exporter
 
 go 1.21
 

@@ -11,7 +11,7 @@ exporter/exporter.err.log
 *.env
 
 # Compiled binaries
-exporter/mongodb-connections-exporter
+exporter/mongo-custom-exporter
 
 # Other
 .claude

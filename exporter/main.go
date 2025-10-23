@@ -17,7 +17,7 @@ import (
 )
 
 var (
-	mongoURI = flag.String("mongodb.uri", "", "MongoDB connection URI")
+	mongoURI      = flag.String("mongodb.uri", "", "MongoDB connection URI")
 	listenAddress = flag.String("web.listen-address", ":9218", "Address to listen on for web interface and telemetry")
 )
 
@@ -28,6 +28,14 @@ type Collector struct {
 	totalConnections    *prometheus.Desc
 	activeConnections   *prometheus.Desc
 	inactiveConnections *prometheus.Desc
+
+	totalConnectionsByUser    *prometheus.Desc
+	activeConnectionsByUser   *prometheus.Desc
+	inactiveConnectionsByUser *prometheus.Desc
+
+	totalConnectionsByDriver    *prometheus.Desc
+	activeConnectionsByDriver   *prometheus.Desc
+	inactiveConnectionsByDriver *prometheus.Desc
 }
 
 // NewCollector creates a new MongoDB connections collector
@@ -52,6 +60,42 @@ func NewCollector(client *mongo.Client) *Collector {
 			[]string{"appName"},
 			nil,
 		),
+		totalConnectionsByUser: prometheus.NewDesc(
+			"mongodb_connections_by_user_total",
+			"Total number of connections by user",
+			[]string{"user"},
+			nil,
+		),
+		activeConnectionsByUser: prometheus.NewDesc(
+			"mongodb_connections_by_user_active",
+			"Number of active connections by user",
+			[]string{"user"},
+			nil,
+		),
+		inactiveConnectionsByUser: prometheus.NewDesc(
+			"mongodb_connections_by_user_inactive",
+			"Number of inactive connections by user",
+			[]string{"user"},
+			nil,
+		),
+		totalConnectionsByDriver: prometheus.NewDesc(
+			"mongodb_connections_by_driver_total",
+			"Total number of connections by driver",
+			[]string{"driver_name", "driver_version"},
+			nil,
+		),
+		activeConnectionsByDriver: prometheus.NewDesc(
+			"mongodb_connections_by_driver_active",
+			"Number of active connections by driver",
+			[]string{"driver_name", "driver_version"},
+			nil,
+		),
+		inactiveConnectionsByDriver: prometheus.NewDesc(
+			"mongodb_connections_by_driver_inactive",
+			"Number of inactive connections by driver",
+			[]string{"driver_name", "driver_version"},
+			nil,
+		),
 	}
 }
 
@@ -60,6 +104,12 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.totalConnections
 	ch <- c.activeConnections
 	ch <- c.inactiveConnections
+	ch <- c.totalConnectionsByUser
+	ch <- c.activeConnectionsByUser
+	ch <- c.inactiveConnectionsByUser
+	ch <- c.totalConnectionsByDriver
+	ch <- c.activeConnectionsByDriver
+	ch <- c.inactiveConnectionsByDriver
 }
 
 // Collect implements the Prometheus Collector interface
@@ -73,8 +123,8 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 		return
 	}
 
+	// Aggregate by appName
 	stats := c.aggregateByAppName(operations)
-
 	for appName, s := range stats {
 		ch <- prometheus.MustNewConstMetric(
 			c.totalConnections,
@@ -93,6 +143,55 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 			prometheus.GaugeValue,
 			float64(s.inactiveCount),
 			appName,
+		)
+	}
+
+	// Aggregate by user
+	userStats := c.aggregateByUser(operations)
+	for user, s := range userStats {
+		ch <- prometheus.MustNewConstMetric(
+			c.totalConnectionsByUser,
+			prometheus.GaugeValue,
+			float64(s.totalCount),
+			user,
+		)
+		ch <- prometheus.MustNewConstMetric(
+			c.activeConnectionsByUser,
+			prometheus.GaugeValue,
+			float64(s.activeCount),
+			user,
+		)
+		ch <- prometheus.MustNewConstMetric(
+			c.inactiveConnectionsByUser,
+			prometheus.GaugeValue,
+			float64(s.inactiveCount),
+			user,
+		)
+	}
+
+	// Aggregate by driver
+	driverStats := c.aggregateByDriver(operations)
+	for driver, s := range driverStats {
+		ch <- prometheus.MustNewConstMetric(
+			c.totalConnectionsByDriver,
+			prometheus.GaugeValue,
+			float64(s.totalCount),
+			driver.name,
+			driver.version,
+		)
+		ch <- prometheus.MustNewConstMetric(
+			c.activeConnectionsByDriver,
+			prometheus.GaugeValue,
+			float64(s.activeCount),
+			driver.name,
+			driver.version,
+		)
+		ch <- prometheus.MustNewConstMetric(
+			c.inactiveConnectionsByDriver,
+			prometheus.GaugeValue,
+			float64(s.inactiveCount),
+			driver.name,
+			driver.version,
 		)
 	}
 }
@@ -114,13 +213,6 @@ func (c *Collector) getCurrentOperations(ctx context.Context) ([]bson.M, error) 
 				"idleCursors":     true,
 				"idleSessions":    true,
 				"localOps":        true,
-			},
-		},
-		{
-			"$match": bson.M{
-				"ns": bson.M{
-					"$nin": []string{"", "admin.$cmd", "local.oplog.rs"},
-				},
 			},
 		},
 	}
@@ -181,6 +273,125 @@ func (c *Collector) aggregateByAppName(operations []bson.M) map[string]*connecti
 	}
 
 	return appNameStats
+}
+
+func (c *Collector) aggregateByUser(operations []bson.M) map[string]*connectionStats {
+	userStats := make(map[string]*connectionStats)
+
+	for _, op := range operations {
+		desc := getStringValue(op, "desc")
+		// Only count connections (desc starts with "conn")
+		if desc == "" || !strings.HasPrefix(desc, "conn") {
+			continue
+		}
+
+		// Extract user from effectiveUsers array
+		user := "(no user)"
+
+		// effectiveUsers can be either primitive.A or []interface{}
+		var effectiveUsers []interface{}
+		switch v := op["effectiveUsers"].(type) {
+		case bson.A:
+			effectiveUsers = v
+		case []interface{}:
+			effectiveUsers = v
+		}
+
+		if len(effectiveUsers) > 0 {
+			if userObj, ok := effectiveUsers[0].(bson.M); ok {
+				if userVal := getStringValue(userObj, "user"); userVal != "" {
+					user = userVal
+				}
+			}
+		}
+
+		// Fallback: try "user" field directly
+		if user == "(no user)" {
+			if userVal := getStringValue(op, "user"); userVal != "" {
+				user = userVal
+			}
+		}
+
+		// Get or create stats for this user
+		stats, exists := userStats[user]
+		if !exists {
+			stats = &connectionStats{}
+			userStats[user] = stats
+		}
+
+		stats.totalCount++
+
+		// Extract active status
+		active := false
+		if activeVal, ok := op["active"].(bool); ok {
+			active = activeVal
+		}
+
+		if active {
+			stats.activeCount++
+		} else {
+			stats.inactiveCount++
+		}
+	}
+
+	return userStats
+}
+
+type driverKey struct {
+	name    string
+	version string
+}
+
+func (c *Collector) aggregateByDriver(operations []bson.M) map[driverKey]*connectionStats {
+	driverStats := make(map[driverKey]*connectionStats)
+
+	for _, op := range operations {
+		desc := getStringValue(op, "desc")
+		// Only count connections (desc starts with "conn")
+		if desc == "" || !strings.HasPrefix(desc, "conn") {
+			continue
+		}
+
+		// Extract driver info from clientMetadata
+		driverName := "(no driver)"
+		driverVersion := "(no version)"
+
+		if clientMetadata, ok := op["clientMetadata"].(bson.M); ok {
+			if driver, ok := clientMetadata["driver"].(bson.M); ok {
+				if name := getStringValue(driver, "name"); name != "" {
+					driverName = name
+				}
+				if version := getStringValue(driver, "version"); version != "" {
+					driverVersion = version
+				}
+			}
+		}
+
+		key := driverKey{name: driverName, version: driverVersion}
+
+		// Get or create stats for this driver
+		stats, exists := driverStats[key]
+		if !exists {
+			stats = &connectionStats{}
+			driverStats[key] = stats
+		}
+
+		stats.totalCount++
+
+		// Extract active status
+		active := false
+		if activeVal, ok := op["active"].(bool); ok {
+			active = activeVal
+		}
+
+		if active {
+			stats.activeCount++
+		} else {
+			stats.inactiveCount++
+		}
+	}
+
+	return driverStats
 }
 
 func getStringValue(doc bson.M, key string) string {
