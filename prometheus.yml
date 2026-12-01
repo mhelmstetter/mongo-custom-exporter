@@ -8,3 +8,10 @@ scrape_configs:
       - targets: ['mongodb-exporter:9218']
         labels:
           service: 'mongodb-connections'
+
+  - job_name: 'mongobetween'
+    scrape_interval: 15s
+    static_configs:
+      - targets: ['host.docker.internal:9102']
+        labels:
+          service: 'mongobetween'
